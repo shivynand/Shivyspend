@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <style>
   :root{--bg:#0e0f12;--card:#17191e;--line:#262931;--text:#f2f3f5;--mute:#8b909c;
-    --food:#f2a541;--transport:#4fa3f7;--shopping:#c77dff;--other:#8b909c;--transfer:#f27bb0;--in:#5fd3a5;--neg:#ff6b6b}
+    --food:#f2a541;--transport:#4fa3f7;--shopping:#c77dff;--other:#8b909c;--leisure:#ff8a5c;--travel:#3fd0c9;--bills:#e0c341;--transfer:#f27bb0;--in:#5fd3a5;--neg:#ff6b6b}
   *{box-sizing:border-box;margin:0;padding:0}
   body{background:var(--bg);color:var(--text);font:15px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;
     padding:calc(env(safe-area-inset-top) + 20px) 16px 40px;-webkit-font-smoothing:antialiased}
@@ -56,6 +56,14 @@
   .save{background:var(--text);color:var(--bg)}.del{background:#3a1f22;color:#ff7b7f}.cancel{background:#22252c;color:var(--text)}
   .sugg{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);font-size:14px}
   .sugg:first-child{border-top:none}.sugg button{margin-left:auto;border:0;background:#22252c;color:var(--text);border-radius:999px;padding:5px 12px;font:inherit;font-size:13px}
+  .sheet{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:flex-end;z-index:9}
+  .sheet[hidden]{display:none}
+  .panel{background:var(--card);width:100%;border-radius:22px 22px 0 0;padding:20px 16px calc(env(safe-area-inset-bottom) + 20px);animation:up .25s ease}
+  @keyframes up{from{transform:translateY(100%)}}
+  .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:16px 0 10px}
+  .pk{border:1px solid var(--line);background:#0e0f12;color:var(--text);border-radius:14px;padding:12px 4px;font:inherit;font-size:12px;display:flex;flex-direction:column;align-items:center;gap:6px}
+  .pk span{font-size:24px}.pk.on{border-color:var(--text);background:#22252c}
+  .tx{cursor:pointer}
 </style>
 </head>
 <body>
@@ -76,6 +84,13 @@
 </div>
 <div id="list"></div>
 </div>
+<div id="sheet" class="sheet" hidden><div class="panel">
+  <div class="label">What was this?</div>
+  <div style="font-size:18px;font-weight:650;margin-top:4px" id="pkWho"></div>
+  <div class="note" id="pkAmt"></div>
+  <div class="grid" id="pkGrid"></div>
+  <div class="note" id="pkHint" style="text-align:center">Open from your Spending icon to save categories.</div>
+</div></div>
 <div id="tab-subs" hidden>
   <div class="card">
     <div class="row"><span class="label">Subscriptions</span><span class="label" id="subCount"></span></div>
@@ -103,9 +118,13 @@ function fromHash(){
 const CUR = "HK$";
 const CATS = {
   Food:{c:"var(--food)",i:"🍜"}, Transport:{c:"var(--transport)",i:"🚇"},
-  Shopping:{c:"var(--shopping)",i:"🛍️"}, Transfer:{c:"var(--transfer)",i:"↗"}, Other:{c:"var(--other)",i:"•"}
+  Shopping:{c:"var(--shopping)",i:"🛍️"}, Leisure:{c:"var(--leisure)",i:"🎉"}, Travel:{c:"var(--travel)",i:"✈️"},
+  Bills:{c:"var(--bills)",i:"🧾"}, Transfer:{c:"var(--transfer)",i:"💸"}, Other:{c:"var(--other)",i:"✨"}
 };
 const RULES = [
+  ["Travel", /(airline|airways|cathay|hk express|greater bay airlines|emirates|booking\.com|agoda|airbnb|expedia|trip\.com|klook|hotel|hostel|marriott|hilton|airport)/i],
+  ["Leisure", /(cinema|movie|ua cine|broadway circuit|mcl|netflix|spotify|disney|steam|playstation|nintendo|xbox|ktv|karaoke|club|bowling|gym|fitness|concert|ticket|cityline|hkticketing|museum|park)/i],
+  ["Bills", /(clp|hk electric|towngas|water supplies|csl|smartone|3hk|china mobile|cmhk|hkbn|pccw|netvigator|insurance|rent|tuition)/i],
   ["Transport", /\b(mtr|kmb|citybus|ctb|nwfb|lwb|bus|minibus|taxi|hktaxi|uber|didi|ferry|star ferry|tram|lrt|octopus|airport express|petrol|shell|esso|caltex|sinopec|parking)\b/i],
   ["Food", /(mcdonald|kfc|burger|pizza|cafe|café|coffee|starbucks|pacific coffee|% arabica|restaurant|kitchen|bistro|bar\b|pub\b|noodle|ramen|sushi|dim sum|bakery|tea|bubble|mixue|pret|subway|fairwood|maxim|café de coral|tamjai|yoshinoya|deliveroo|foodpanda|keeta|canteen|food|eat|7-eleven|7-11|circle k|wellcome|parknshop|park n shop|market|jasons|city'super|aeon|musubi)/i],
   ["Shopping", /(uniqlo|zara|h&m|muji|ikea|apple|amazon|taobao|tmall|hktvmall|watsons|mannings|sasa|fortress|broadway|decathlon|nike|adidas|shop|store|mall|boutique|sephora|don don donki|daiso|ztore)/i],
@@ -136,13 +155,14 @@ if (decoded === null) {           // opened without data → show demo
   rawLog = lines.join("\n");
 }
 
-const tx = rawLog.split(/\r?\n/).map(l => l.trim()).filter(l => l.includes("|")).map(l => {
+const tx = rawLog.split(/\r?\n/).map((l, idx) => ({ l: l.trim(), idx })).filter(o => o.l.includes("|")).map(({ l, idx }) => {
   const p = l.split("|");
   const given = (p[3]||"").trim();
   const inc = given === "Income";
+  const auto = !inc && !CATS[given];
   const cat = inc ? "Income" : (CATS[given] ? given : guessCat(p[1]||""));
   const d = new Date((p[0]||"").trim().replace(" ","T"));
-  return { d: isNaN(d) ? new Date() : d, m:(p[1]||"Purchase").trim(), a:num(p[2]), cat, inc };
+  return { d: isNaN(d) ? new Date() : d, m:(p[1]||"Purchase").trim(), a:num(p[2]), cat, inc, auto, idx };
 }).filter(t => t.a > 0).sort((a,b) => b.d - a.d);
 
 const bal = num(rawBal);
@@ -182,7 +202,7 @@ function render(){
   outs.forEach(t => by[t.cat] += t.a);
   document.getElementById("bar").innerHTML = total ? Object.keys(CATS).filter(c=>by[c]>0)
     .map(c => `<span style="width:${by[c]/total*100}%;background:${CATS[c].c}"></span>`).join("") : "";
-  document.getElementById("cats").innerHTML = Object.keys(CATS).map(c =>
+  document.getElementById("cats").innerHTML = Object.keys(CATS).filter(c => by[c] > 0 || !total).map(c =>
     `<div class="cat"><span class="dot" style="background:${CATS[c].c}"></span>${c}<b>${money(by[c])}</b></div>`).join("");
 
   const list = document.getElementById("list");
@@ -196,12 +216,34 @@ function render(){
     const daySum = ts.reduce((s,t)=>s+(t.inc?-t.a:t.a),0);
     return `<div class="day row"><span>${lbl}</span><span>${daySum<0?"+"+money(-daySum):money(daySum)}</span></div><div class="card" style="padding:4px 16px">` +
       ts.map(t => { const k = t.inc ? {c:"var(--in)",i:"↙"} : CATS[t.cat];
-        return `<div class="tx"><div class="ico" style="background:color-mix(in srgb, ${k.c} 18%, transparent)">${k.i}</div>
-        <div class="m"><div>${esc(t.m)}</div><div>${t.inc?"Money in":t.cat} · ${t.d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"})}</div></div>
+        return `<div class="tx" data-idx="${t.idx}"><div class="ico" style="background:color-mix(in srgb, ${k.c} 18%, transparent)">${k.i}</div>
+        <div class="m"><div>${esc(t.m)}</div><div>${t.inc?"Money in":t.cat + (t.auto?" · auto":"")} · ${t.d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"})}</div></div>
         <div class="a" style="${t.inc?"color:var(--in)":""}">${t.inc?"+":"−"}${money(t.a)}</div></div>`; }).join("") + `</div>`;
   }).join("");
+  list.querySelectorAll(".tx").forEach(el => el.onclick = () => { const t = tx.find(x => x.idx === +el.dataset.idx); if (t && !t.inc) openPicker(t); });
 }
+
+/* ---------- category picker ---------- */
+function openPicker(t){
+  const sh = document.getElementById("sheet");
+  document.getElementById("pkWho").textContent = t.m;
+  document.getElementById("pkAmt").textContent = "−" + money(t.a) + " · " + t.d.toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short"});
+  document.getElementById("pkGrid").innerHTML = Object.keys(CATS).map(c =>
+    `<button class="pk${c===t.cat && !t.auto ? " on" : ""}" data-c="${c}"><span>${CATS[c].i}</span>${c}</button>`).join("");
+  document.getElementById("pkHint").hidden = rawSubs !== null;
+  document.querySelectorAll("#pkGrid .pk").forEach(b => b.onclick = () => {
+    t.cat = b.dataset.c; t.auto = false;
+    if (rawSubs !== null) location.href = "logset:" + t.idx + ":" + encodeURIComponent(t.cat);   // Scriptable saves it
+    sh.hidden = true; render();
+  });
+  sh.hidden = false;
+}
+document.getElementById("sheet").onclick = e => { if (e.target.id === "sheet") e.target.hidden = true; };
 render();
+if (window.PICK === "last") {             // opened from the payment notification
+  const last = tx.filter(t => !t.inc).sort((a,b) => b.idx - a.idx)[0];
+  if (last) openPicker(last);
+}
 
 /* ---------- tabs ---------- */
 const tS = document.getElementById("tSpend"), tB = document.getElementById("tSubs");
